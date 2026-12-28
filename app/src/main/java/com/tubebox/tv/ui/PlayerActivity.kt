@@ -1,16 +1,20 @@
 package com.tubebox.tv.ui
 
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
+import android.widget.ImageView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -21,18 +25,22 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import coil.load
 import com.tubebox.tv.R
+import com.tubebox.tv.data.InnerTubeFallbackExtractor
 import com.tubebox.tv.data.OkHttpDownloader
 import com.tubebox.tv.data.PlaybackBundle
-import com.tubebox.tv.data.StreamOption
+import com.tubebox.tv.data.UserPreferencesStore
 import com.tubebox.tv.data.VideoItem
 import com.tubebox.tv.data.WatchHistoryStore
 import com.tubebox.tv.data.YouTubeRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 
 @OptIn(UnstableApi::class)
 class PlayerActivity : AppCompatActivity() {
@@ -42,9 +50,12 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_VIDEO_TITLE = "extra_video_title"
         const val EXTRA_VIDEO_UPLOADER = "extra_video_uploader"
         const val EXTRA_VIDEO_THUMB = "extra_video_thumb"
+        const val EXTRA_FALLBACK_QUEUE = "extra_fallback_queue"
 
         private const val SEEK_STEP_MS = 10_000L
         private const val HUD_TIMEOUT_MS = 4_500L
+        private const val UP_NEXT_SECONDS = 5
+        private val SPEED_OPTIONS = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     }
 
     private lateinit var playerRoot: View
@@ -64,27 +75,52 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var btnRewind: TextView
     private lateinit var btnPlayPause: TextView
     private lateinit var btnForward: TextView
+    private lateinit var btnNext: TextView
+    private lateinit var btnFollowChannel: TextView
+    private lateinit var btnSpeed: TextView
+    private lateinit var btnSubtitles: TextView
+    private lateinit var btnAutoplay: TextView
     private lateinit var btnQuality: TextView
     private lateinit var btnRelated: TextView
     private lateinit var layoutRelatedDrawer: View
     private lateinit var rvRelated: RecyclerView
+    private lateinit var layoutUpNext: View
+    private lateinit var tvUpNextHeader: TextView
+    private lateinit var ivUpNextThumb: ImageView
+    private lateinit var tvUpNextTitle: TextView
+    private lateinit var tvUpNextChannel: TextView
+    private lateinit var btnUpNextCancel: TextView
+    private lateinit var btnUpNextPlay: TextView
 
     private lateinit var relatedAdapter: RelatedVideoAdapter
     private lateinit var historyStore: WatchHistoryStore
+    private lateinit var prefsStore: UserPreferencesStore
 
     private var player: ExoPlayer? = null
     private var currentVideoUrl: String = ""
     private var currentBundle: PlaybackBundle? = null
     private var currentStreamIndex: Int = 0
+    private var selectedSubtitleIndex: Int = -1
+    private var currentSpeedIndex: Int = 1 // 1.0x
     private var fallbackTriedIndices = hashSetOf<Int>()
     private var usedInnerTubeFallback = false
     private var loadJob: Job? = null
     private var isSeekingFromUser = false
+    private var lastProgressSaveMs = 0L
+
+    private var autoplayEnabled = true
+    private var fallbackQueue: List<VideoItem> = emptyList()
+    private val playedSessionKeys = hashSetOf<String>()
+    private var pendingUpNextVideo: VideoItem? = null
+    private var upNextSecondsLeft = 0
 
     private val handler = Handler(Looper.getMainLooper())
 
     private val hideHudRunnable = Runnable {
-        if (player?.isPlaying == true && layoutRelatedDrawer.visibility != View.VISIBLE) {
+        if (player?.isPlaying == true &&
+            layoutRelatedDrawer.visibility != View.VISIBLE &&
+            layoutUpNext.visibility != View.VISIBLE
+        ) {
             layoutHud.visibility = View.GONE
         }
     }
@@ -93,9 +129,27 @@ class PlayerActivity : AppCompatActivity() {
         tvSeekFeedback.visibility = View.GONE
     }
 
+    private val upNextTickRunnable = object : Runnable {
+        override fun run() {
+            val next = pendingUpNextVideo ?: return
+            if (upNextSecondsLeft <= 0) {
+                playNextVideo(next)
+                return
+            }
+            tvUpNextHeader.text = "Próximo vídeo em ${upNextSecondsLeft}s"
+            upNextSecondsLeft--
+            handler.postDelayed(this, 1_000L)
+        }
+    }
+
     private val progressUpdater = object : Runnable {
         override fun run() {
             updateProgressUi()
+            val now = System.currentTimeMillis()
+            if (now - lastProgressSaveMs >= 5_000L) {
+                lastProgressSaveMs = now
+                saveCurrentPlaybackPosition()
+            }
             handler.postDelayed(this, 500L)
         }
     }
@@ -106,9 +160,15 @@ class PlayerActivity : AppCompatActivity() {
         enterImmersiveMode()
 
         historyStore = WatchHistoryStore(this)
+        prefsStore = UserPreferencesStore(this)
+        autoplayEnabled = prefsStore.isAutoplayEnabled()
+        fallbackQueue = parseFallbackQueue(intent.getStringExtra(EXTRA_FALLBACK_QUEUE))
+
         bindViews()
         setupControls()
         initPlayer()
+        updateAutoplayButton()
+        updateSpeedButton()
 
         val initialUrl = intent.getStringExtra(EXTRA_VIDEO_URL).orEmpty()
         val initialTitle = intent.getStringExtra(EXTRA_VIDEO_TITLE).orEmpty()
@@ -123,6 +183,33 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         loadVideo(initialUrl)
+    }
+
+    private fun parseFallbackQueue(raw: String?): List<VideoItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = ArrayList<VideoItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val url = obj.optString("url")
+                val title = obj.optString("title")
+                if (url.isNotBlank() && title.isNotBlank()) {
+                    list.add(
+                        VideoItem(
+                            url = url,
+                            title = title,
+                            uploader = obj.optString("uploader", ""),
+                            thumbnailUrl = obj.optString("thumbnailUrl", ""),
+                            durationSeconds = obj.optLong("durationSeconds", 0L),
+                            viewCount = -1L,
+                            isLive = obj.optBoolean("isLive", false)
+                        )
+                    )
+                }
+            }
+            list
+        }.getOrDefault(emptyList())
     }
 
     private fun bindViews() {
@@ -143,25 +230,36 @@ class PlayerActivity : AppCompatActivity() {
         btnRewind = findViewById(R.id.btnRewind)
         btnPlayPause = findViewById(R.id.btnPlayPause)
         btnForward = findViewById(R.id.btnForward)
+        btnNext = findViewById(R.id.btnNext)
+        btnFollowChannel = findViewById(R.id.btnFollowChannel)
+        btnSpeed = findViewById(R.id.btnSpeed)
+        btnSubtitles = findViewById(R.id.btnSubtitles)
+        btnAutoplay = findViewById(R.id.btnAutoplay)
         btnQuality = findViewById(R.id.btnQuality)
         btnRelated = findViewById(R.id.btnRelated)
         layoutRelatedDrawer = findViewById(R.id.layoutRelatedDrawer)
         rvRelated = findViewById(R.id.rvRelated)
+        layoutUpNext = findViewById(R.id.layoutUpNext)
+        tvUpNextHeader = findViewById(R.id.tvUpNextHeader)
+        ivUpNextThumb = findViewById(R.id.ivUpNextThumb)
+        tvUpNextTitle = findViewById(R.id.tvUpNextTitle)
+        tvUpNextChannel = findViewById(R.id.tvUpNextChannel)
+        btnUpNextCancel = findViewById(R.id.btnUpNextCancel)
+        btnUpNextPlay = findViewById(R.id.btnUpNextPlay)
     }
 
     private fun setupControls() {
         relatedAdapter = RelatedVideoAdapter { item ->
             hideRelatedDrawer()
-            historyStore.record(item)
-            tvVideoTitle.text = item.title
-            tvVideoChannel.text = item.uploader
-            loadVideo(item.url)
+            playNextVideo(item)
         }
         rvRelated.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         rvRelated.adapter = relatedAdapter
 
         playerView.setOnClickListener {
-            if (layoutRelatedDrawer.visibility == View.VISIBLE) {
+            if (layoutUpNext.visibility == View.VISIBLE) {
+                cancelUpNextCountdown()
+            } else if (layoutRelatedDrawer.visibility == View.VISIBLE) {
                 hideRelatedDrawer()
             } else if (layoutHud.visibility == View.VISIBLE) {
                 layoutHud.visibility = View.GONE
@@ -185,12 +283,63 @@ class PlayerActivity : AppCompatActivity() {
             resetHudTimer()
         }
 
+        btnNext.setOnClickListener {
+            skipToNextVideo()
+        }
+
+        btnFollowChannel.setOnClickListener {
+            val bundle = currentBundle
+            val name = bundle?.uploader?.takeIf { it.isNotBlank() }
+                ?: tvVideoChannel.text?.toString().orEmpty()
+            val url = bundle?.uploaderUrl.orEmpty()
+            if (name.isNotBlank()) {
+                val followed = prefsStore.toggleFavoriteChannel(url, name)
+                updateFollowButton()
+                showFeedback(if (followed) "★ Seguindo $name" else "☆ Removido dos Favoritos")
+            }
+            resetHudTimer()
+        }
+
+        btnSpeed.setOnClickListener {
+            showSpeedDialog()
+        }
+
+        btnSubtitles.setOnClickListener {
+            showSubtitlesDialog()
+        }
+
+        btnAutoplay.setOnClickListener {
+            autoplayEnabled = !autoplayEnabled
+            prefsStore.setAutoplayEnabled(autoplayEnabled)
+            updateAutoplayButton()
+            showFeedback(if (autoplayEnabled) "🔁 Autoplay: ON" else "🔁 Autoplay: OFF")
+            resetHudTimer()
+        }
+
         btnQuality.setOnClickListener {
             showQualityDialog()
         }
 
         btnRelated.setOnClickListener {
             showRelatedDrawer()
+        }
+
+        btnUpNextPlay.setOnClickListener {
+            val next = pendingUpNextVideo ?: pickNextVideo()
+            if (next != null) {
+                playNextVideo(next)
+            } else {
+                cancelUpNextCountdown()
+            }
+        }
+
+        btnUpNextCancel.setOnClickListener {
+            cancelUpNextCountdown()
+            if (relatedAdapter.itemCount > 0) {
+                showRelatedDrawer()
+            } else {
+                showHud(focusPlayPause = true)
+            }
         }
 
         btnPlayerRetry.setOnClickListener {
@@ -238,8 +387,14 @@ class PlayerActivity : AppCompatActivity() {
             )
             .build()
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         val exo = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
             .build()
 
         exo.addListener(object : Player.Listener {
@@ -258,11 +413,10 @@ class PlayerActivity : AppCompatActivity() {
                     Player.STATE_ENDED -> {
                         layoutLoading.visibility = View.GONE
                         updatePlayPauseLabel()
-                        if (currentBundle?.relatedVideos?.isNotEmpty() == true) {
-                            showRelatedDrawer()
-                        } else {
-                            showHud(focusPlayPause = true)
+                        if (currentVideoUrl.isNotBlank()) {
+                            historyStore.clearPosition(currentVideoUrl)
                         }
+                        onVideoPlaybackEnded()
                     }
                     Player.STATE_IDLE -> Unit
                 }
@@ -274,6 +428,7 @@ class PlayerActivity : AppCompatActivity() {
                     resetHudTimer()
                 } else {
                     handler.removeCallbacks(hideHudRunnable)
+                    saveCurrentPlaybackPosition()
                 }
             }
 
@@ -297,7 +452,8 @@ class PlayerActivity : AppCompatActivity() {
                         val fb = YouTubeRepository.loadStreamFallbackOnly(currentVideoUrl)
                         if (fb != null && fb.streamOptions.isNotEmpty()) {
                             val merged = fb.copy(
-                                relatedVideos = currentBundle?.relatedVideos.orEmpty()
+                                relatedVideos = currentBundle?.relatedVideos.orEmpty(),
+                                subtitles = currentBundle?.subtitles.orEmpty()
                             )
                             currentBundle = merged
                             fallbackTriedIndices.clear()
@@ -316,9 +472,141 @@ class PlayerActivity : AppCompatActivity() {
         playerView.player = exo
     }
 
+    private fun onVideoPlaybackEnded() {
+        val next = if (autoplayEnabled) pickNextVideo() else null
+        if (next != null) {
+            startUpNextCountdown(next)
+        } else if (relatedAdapter.itemCount > 0) {
+            showRelatedDrawer()
+        } else {
+            showHud(focusPlayPause = true)
+        }
+    }
+
+    private fun videoKey(url: String): String {
+        return InnerTubeFallbackExtractor.extractVideoId(url) ?: url
+    }
+
+    private fun pickNextVideo(): VideoItem? {
+        val currentKey = videoKey(currentVideoUrl)
+        val related = currentBundle?.relatedVideos.orEmpty()
+
+        // 1. Prefer unplayed related video (avoids A <-> B loops)
+        val unplayedRelated = related.firstOrNull {
+            val k = videoKey(it.url)
+            k != currentKey && !playedSessionKeys.contains(k)
+        }
+        if (unplayedRelated != null) return unplayedRelated
+
+        // 2. Fallback to remaining videos from the grid/search queue
+        val unplayedQueue = fallbackQueue.firstOrNull {
+            val k = videoKey(it.url)
+            k != currentKey && !playedSessionKeys.contains(k)
+        }
+        if (unplayedQueue != null) return unplayedQueue
+
+        // 3. Last resort: any other video in related or queue
+        return related.firstOrNull { videoKey(it.url) != currentKey }
+            ?: fallbackQueue.firstOrNull { videoKey(it.url) != currentKey }
+    }
+
+    private fun startUpNextCountdown(next: VideoItem) {
+        cancelUpNextCountdown()
+        handler.removeCallbacks(hideHudRunnable)
+        layoutHud.visibility = View.GONE
+        layoutRelatedDrawer.visibility = View.GONE
+
+        pendingUpNextVideo = next
+        upNextSecondsLeft = UP_NEXT_SECONDS
+
+        tvUpNextTitle.text = next.title
+        tvUpNextChannel.text = next.uploader.ifBlank { "Próximo vídeo" }
+        ivUpNextThumb.load(next.thumbnailUrl) {
+            crossfade(false)
+            size(320, 180)
+        }
+
+        layoutUpNext.visibility = View.VISIBLE
+        btnUpNextPlay.post { btnUpNextPlay.requestFocus() }
+        handler.post(upNextTickRunnable)
+    }
+
+    private fun cancelUpNextCountdown() {
+        handler.removeCallbacks(upNextTickRunnable)
+        pendingUpNextVideo = null
+        layoutUpNext.visibility = View.GONE
+    }
+
+    private fun skipToNextVideo() {
+        val next = pickNextVideo()
+        if (next != null) {
+            playNextVideo(next)
+        } else {
+            showFeedback("Sem próximo vídeo")
+        }
+    }
+
+    private fun playNextVideo(item: VideoItem) {
+        saveCurrentPlaybackPosition()
+        cancelUpNextCountdown()
+        historyStore.record(item)
+        tvVideoTitle.text = item.title
+        tvVideoChannel.text = item.uploader
+        loadVideo(item.url)
+    }
+
+    private fun updateAutoplayButton() {
+        btnAutoplay.text = if (autoplayEnabled) "🔁 Auto: ON" else "🔁 Auto: OFF"
+    }
+
+    private fun updateSpeedButton() {
+        val spd = SPEED_OPTIONS[currentSpeedIndex]
+        val label = if (spd == 1.0f) "1.0x" else "${spd}x"
+        btnSpeed.text = "⚡ $label"
+    }
+
+    private fun updateSubtitleButton() {
+        val subs = currentBundle?.subtitles.orEmpty()
+        if (subs.isEmpty()) {
+            btnSubtitles.visibility = View.GONE
+        } else {
+            btnSubtitles.visibility = View.VISIBLE
+            btnSubtitles.text = if (selectedSubtitleIndex in subs.indices) {
+                "💬 ${subs[selectedSubtitleIndex].languageCode.uppercase()}"
+            } else {
+                "💬 CC"
+            }
+        }
+    }
+
+    private fun updateFollowButton() {
+        val bundle = currentBundle
+        val name = bundle?.uploader?.takeIf { it.isNotBlank() }
+            ?: tvVideoChannel.text?.toString().orEmpty()
+        if (name.isBlank()) {
+            btnFollowChannel.visibility = View.GONE
+            return
+        }
+        btnFollowChannel.visibility = View.VISIBLE
+        val followed = prefsStore.isFavoriteChannel(bundle?.uploaderUrl.orEmpty(), name)
+        btnFollowChannel.text = if (followed) "★ Seguindo" else "☆ Seguir"
+    }
+
+    private fun saveCurrentPlaybackPosition() {
+        val exo = player ?: return
+        val bundle = currentBundle ?: return
+        if (bundle.isLive || currentVideoUrl.isBlank()) return
+        if (exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_BUFFERING) {
+            historyStore.savePosition(currentVideoUrl, exo.currentPosition, exo.duration)
+        }
+    }
+
     private fun loadVideo(videoUrl: String) {
+        cancelUpNextCountdown()
         currentVideoUrl = videoUrl
+        playedSessionKeys.add(videoKey(videoUrl))
         currentBundle = null
+        selectedSubtitleIndex = -1
         fallbackTriedIndices.clear()
         usedInnerTubeFallback = false
         loadJob?.cancel()
@@ -336,11 +624,18 @@ class PlayerActivity : AppCompatActivity() {
                 YouTubeRepository.loadStream(videoUrl)
             }.onSuccess { bundle ->
                 currentBundle = bundle
+                playedSessionKeys.add(videoKey(bundle.videoUrl))
                 tvVideoTitle.text = bundle.title
                 tvVideoChannel.text = bundle.uploader
-                relatedAdapter.submitList(bundle.relatedVideos)
-                btnRelated.visibility =
-                    if (bundle.relatedVideos.isNotEmpty()) View.VISIBLE else View.GONE
+
+                val displayRelated = bundle.relatedVideos.ifEmpty {
+                    fallbackQueue.filter { videoKey(it.url) != videoKey(bundle.videoUrl) }
+                }
+                relatedAdapter.submitList(displayRelated)
+                btnRelated.visibility = if (displayRelated.isNotEmpty()) View.VISIBLE else View.GONE
+                btnNext.visibility = if (pickNextVideo() != null) View.VISIBLE else View.GONE
+                updateSubtitleButton()
+                updateFollowButton()
 
                 // Save fresh metadata in history
                 historyStore.record(
@@ -348,6 +643,7 @@ class PlayerActivity : AppCompatActivity() {
                         url = bundle.videoUrl,
                         title = bundle.title,
                         uploader = bundle.uploader,
+                        uploaderUrl = bundle.uploaderUrl,
                         thumbnailUrl = bundle.thumbnailUrl,
                         durationSeconds = bundle.durationSeconds,
                         viewCount = -1L,
@@ -355,7 +651,16 @@ class PlayerActivity : AppCompatActivity() {
                     )
                 )
 
-                playOption(bundle, bundle.defaultIndex, resumePositionMs = 0L)
+                val savedPos = if (!bundle.isLive) {
+                    historyStore.getSavedPosition(bundle.videoUrl)
+                } else {
+                    0L
+                }
+                if (savedPos > 0L) {
+                    showFeedback("▶ Retomando de ${formatTime(savedPos)}")
+                }
+
+                playOption(bundle, bundle.defaultIndex, resumePositionMs = savedPos)
             }.onFailure { err ->
                 val msg = err.localizedMessage?.take(140) ?: getString(R.string.error_generic)
                 showErrorOverlay("Não foi possível abrir o vídeo.\n($msg)")
@@ -365,6 +670,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showErrorOverlay(message: String) {
         handler.removeCallbacks(hideHudRunnable)
+        cancelUpNextCountdown()
         layoutLoading.visibility = View.GONE
         layoutHud.visibility = View.GONE
         layoutRelatedDrawer.visibility = View.GONE
@@ -387,7 +693,7 @@ class PlayerActivity : AppCompatActivity() {
         val dataSourceFactory = OkHttpDataSource.Factory(OkHttpDownloader.instance.client)
             .setUserAgent(option.userAgent)
 
-        val mediaSource = when {
+        val baseMediaSource = when {
             option.isHls -> {
                 HlsMediaSource.Factory(dataSourceFactory)
                     .createMediaSource(MediaItem.fromUri(option.videoUrl))
@@ -405,8 +711,24 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
 
-        exo.setMediaSource(mediaSource)
+        val selectedSub = bundle.subtitles.getOrNull(selectedSubtitleIndex)
+        val finalSource = if (selectedSub != null) {
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(selectedSub.url))
+                .setMimeType(selectedSub.mimeType)
+                .setLanguage(selectedSub.languageCode)
+                .setLabel(selectedSub.label)
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            val subSrc = SingleSampleMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(subConfig, C.TIME_UNSET)
+            MergingMediaSource(true, baseMediaSource, subSrc)
+        } else {
+            baseMediaSource
+        }
+
+        exo.setMediaSource(finalSource)
         exo.prepare()
+        exo.setPlaybackSpeed(SPEED_OPTIONS[currentSpeedIndex])
         if (resumePositionMs > 0L && !bundle.isLive) {
             exo.seekTo(resumePositionMs)
         }
@@ -436,9 +758,59 @@ class PlayerActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showSubtitlesDialog() {
+        val bundle = currentBundle ?: return
+        if (bundle.subtitles.isEmpty()) return
+
+        handler.removeCallbacks(hideHudRunnable)
+        val labels = (listOf("Desativadas") + bundle.subtitles.map { it.label }).toTypedArray()
+        val checkedIdx = if (selectedSubtitleIndex in bundle.subtitles.indices) {
+            selectedSubtitleIndex + 1
+        } else {
+            0
+        }
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(R.string.select_subtitles)
+            .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
+                dialog.dismiss()
+                val newSubIdx = which - 1
+                if (newSubIdx != selectedSubtitleIndex) {
+                    selectedSubtitleIndex = newSubIdx
+                    updateSubtitleButton()
+                    val pos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                    playOption(bundle, currentStreamIndex, resumePositionMs = pos)
+                    showFeedback(if (newSubIdx >= 0) "💬 ${bundle.subtitles[newSubIdx].label}" else "💬 Legendas desativadas")
+                }
+                resetHudTimer()
+            }
+            .setOnCancelListener { resetHudTimer() }
+            .show()
+    }
+
+    private fun showSpeedDialog() {
+        handler.removeCallbacks(hideHudRunnable)
+        val labels = SPEED_OPTIONS.map { if (it == 1.0f) "Normal (1.0x)" else "${it}x" }.toTypedArray()
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(R.string.select_speed)
+            .setSingleChoiceItems(labels, currentSpeedIndex) { dialog, which ->
+                dialog.dismiss()
+                currentSpeedIndex = which
+                val speed = SPEED_OPTIONS[which]
+                player?.setPlaybackSpeed(speed)
+                updateSpeedButton()
+                showFeedback("⚡ ${speed}x")
+                resetHudTimer()
+            }
+            .setOnCancelListener { resetHudTimer() }
+            .show()
+    }
+
     private fun togglePlayPause() {
         val exo = player ?: return
         if (exo.playbackState == Player.STATE_ENDED) {
+            cancelUpNextCountdown()
             exo.seekTo(0L)
             exo.playWhenReady = true
             showFeedback("▶ Reiniciando")
@@ -486,10 +858,15 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun showHud(focusPlayPause: Boolean) {
+        cancelUpNextCountdown()
         layoutRelatedDrawer.visibility = View.GONE
         layoutHud.visibility = View.VISIBLE
         updateProgressUi()
         updatePlayPauseLabel()
+        updateAutoplayButton()
+        updateSpeedButton()
+        updateSubtitleButton()
+        updateFollowButton()
         if (focusPlayPause) {
             btnPlayPause.post { btnPlayPause.requestFocus() }
         }
@@ -502,7 +879,8 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun showRelatedDrawer() {
-        if (currentBundle?.relatedVideos.isNullOrEmpty()) return
+        if (relatedAdapter.itemCount == 0) return
+        cancelUpNextCountdown()
         handler.removeCallbacks(hideHudRunnable)
         layoutHud.visibility = View.GONE
         layoutRelatedDrawer.visibility = View.VISIBLE
@@ -525,10 +903,15 @@ class PlayerActivity : AppCompatActivity() {
             val keyCode = event.keyCode
             val hudVisible = layoutHud.visibility == View.VISIBLE
             val relatedVisible = layoutRelatedDrawer.visibility == View.VISIBLE
+            val upNextVisible = layoutUpNext.visibility == View.VISIBLE
             val errorVisible = layoutError.visibility == View.VISIBLE
 
             // Always allow Back to close overlays first
             if (keyCode == KeyEvent.KEYCODE_BACK) {
+                if (upNextVisible) {
+                    cancelUpNextCountdown()
+                    return true
+                }
                 if (relatedVisible) {
                     hideRelatedDrawer()
                     return true
@@ -540,7 +923,7 @@ class PlayerActivity : AppCompatActivity() {
                 return super.dispatchKeyEvent(event)
             }
 
-            if (errorVisible) {
+            if (errorVisible || upNextVisible) {
                 return super.dispatchKeyEvent(event)
             }
 
@@ -559,6 +942,10 @@ class PlayerActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
                     seekRelative(-SEEK_STEP_MS)
                     showHud(focusPlayPause = false)
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                    skipToNextVideo()
                     return true
                 }
             }
@@ -586,7 +973,7 @@ class PlayerActivity : AppCompatActivity() {
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (currentBundle?.relatedVideos?.isNotEmpty() == true) {
+                        if (relatedAdapter.itemCount > 0) {
                             showRelatedDrawer()
                         } else {
                             showHud(focusPlayPause = true)
@@ -633,15 +1020,18 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        saveCurrentPlaybackPosition()
         handler.removeCallbacks(progressUpdater)
         handler.removeCallbacks(hideHudRunnable)
         handler.removeCallbacks(hideFeedbackRunnable)
+        handler.removeCallbacks(upNextTickRunnable)
         player?.pause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         loadJob?.cancel()
+        cancelUpNextCountdown()
         player?.release()
         player = null
     }

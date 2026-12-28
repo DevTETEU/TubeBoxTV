@@ -10,7 +10,8 @@ data class VideoItem(
     val durationSeconds: Long,
     val viewCount: Long,
     val isLive: Boolean,
-    val uploadDate: String = ""
+    val uploadDate: String = "",
+    val uploaderUrl: String = ""
 ) {
     fun formattedDuration(): String {
         if (isLive || durationSeconds < 0) return "AO VIVO"
@@ -45,6 +46,13 @@ data class FeedPage(
     val nextPage: Page?
 )
 
+data class SubtitleOption(
+    val label: String,
+    val url: String,
+    val languageCode: String,
+    val mimeType: String
+)
+
 data class StreamOption(
     val label: String,
     val videoUrl: String,
@@ -60,10 +68,18 @@ data class PlaybackBundle(
     val videoUrl: String,
     val title: String,
     val uploader: String,
+    val uploaderUrl: String = "",
     val thumbnailUrl: String,
     val durationSeconds: Long,
     val isLive: Boolean,
     val streamOptions: List<StreamOption>,
     val defaultIndex: Int,
-    val relatedVideos: List<VideoItem>
+    val relatedVideos: List<VideoItem>,
+    val subtitles: List<SubtitleOption> = emptyList()
+)
+
+data class FavoriteChannel(
+    val id: String,
+    val name: String,
+    val url: String
 )

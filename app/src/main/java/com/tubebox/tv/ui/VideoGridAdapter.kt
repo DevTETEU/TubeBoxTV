@@ -12,7 +12,8 @@ import com.tubebox.tv.data.VideoItem
 
 class VideoGridAdapter(
     private val onVideoClick: (VideoItem) -> Unit,
-    private val onNearEnd: () -> Unit
+    private val onNearEnd: () -> Unit,
+    private val onVideoLongClick: ((VideoItem) -> Unit)? = null
 ) : RecyclerView.Adapter<VideoGridAdapter.VideoViewHolder>() {
 
     private val items = mutableListOf<VideoItem>()
@@ -31,6 +32,12 @@ class VideoGridAdapter(
         val start = items.size
         items.addAll(filtered)
         notifyItemRangeInserted(start, filtered.size)
+    }
+
+    fun getQueueAfter(anchor: VideoItem, maxCount: Int = 20): List<VideoItem> {
+        val idx = items.indexOfFirst { it.url == anchor.url }
+        if (idx < 0 || idx + 1 >= items.size) return emptyList()
+        return items.subList(idx + 1, minOf(items.size, idx + 1 + maxCount)).toList()
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VideoViewHolder {
@@ -82,6 +89,10 @@ class VideoGridAdapter(
             }
 
             itemView.setOnClickListener { onVideoClick(item) }
+            itemView.setOnLongClickListener {
+                onVideoLongClick?.invoke(item)
+                onVideoLongClick != null
+            }
         }
     }
 }

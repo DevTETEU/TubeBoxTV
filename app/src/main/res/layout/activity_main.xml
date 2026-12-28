@@ -175,9 +175,27 @@
             android:gravity="center"
             android:nextFocusDown="@+id/rvVideos"
             android:nextFocusUp="@+id/etSearch"
-            android:paddingStart="18dp"
-            android:paddingEnd="18dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
             android:text="@string/tab_podcasts"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tabFavorites"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:layout_marginEnd="10dp"
+            android:background="@drawable/bg_chip_selector"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:nextFocusDown="@+id/rvVideos"
+            android:nextFocusUp="@+id/etSearch"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:text="@string/tab_favorites"
             android:textColor="@color/text_primary"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -186,19 +204,38 @@
             android:id="@+id/tabHistory"
             android:layout_width="wrap_content"
             android:layout_height="38dp"
-            android:layout_marginEnd="14dp"
+            android:layout_marginEnd="10dp"
             android:background="@drawable/bg_chip_selector"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
             android:nextFocusDown="@+id/rvVideos"
             android:nextFocusUp="@+id/etSearch"
-            android:paddingStart="18dp"
-            android:paddingEnd="18dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
             android:text="@string/tab_history"
             android:textColor="@color/text_primary"
             android:textSize="14sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnClearHistory"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginEnd="10dp"
+            android:background="@drawable/bg_button_selector"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:nextFocusDown="@+id/rvVideos"
+            android:nextFocusUp="@+id/etSearch"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="@string/clear_history"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/tvSectionStatus"
@@ -211,6 +248,23 @@
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
     </LinearLayout>
+
+    <!-- Recent Search History Chips (shown when search history exists) -->
+    <HorizontalScrollView
+        android:id="@+id/svSearchHistory"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/llSearchHistory"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
 
     <!-- Main Content Container -->
     <FrameLayout

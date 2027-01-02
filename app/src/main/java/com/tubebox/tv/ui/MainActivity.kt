@@ -2,6 +2,7 @@ package com.tubebox.tv.ui
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
@@ -20,6 +21,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.tubebox.tv.BuildConfig
 import com.tubebox.tv.R
 import com.tubebox.tv.data.KidsContentFilter
 import com.tubebox.tv.data.UpdateChecker
@@ -40,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSearch: EditText
     private lateinit var btnSearch: TextView
     private lateinit var btnKidsMode: TextView
+    private lateinit var btnAbout: TextView
     private lateinit var tabHome: TextView
     private lateinit var tabKids: TextView
     private lateinit var tabMusic: TextView
@@ -120,6 +123,7 @@ class MainActivity : AppCompatActivity() {
         etSearch = findViewById(R.id.etSearch)
         btnSearch = findViewById(R.id.btnSearch)
         btnKidsMode = findViewById(R.id.btnKidsMode)
+        btnAbout = findViewById(R.id.btnAbout)
         tabHome = findViewById(R.id.tabHome)
         tabKids = findViewById(R.id.tabKids)
         tabMusic = findViewById(R.id.tabMusic)
@@ -141,6 +145,27 @@ class MainActivity : AppCompatActivity() {
         btnRetry.setOnClickListener { reloadCurrentSection() }
         btnClearHistory.setOnClickListener { confirmClearHistory() }
         btnKidsMode.setOnClickListener { handleKidsModeToggle() }
+        btnAbout.setOnClickListener { showAboutDialog() }
+    }
+
+    private fun showAboutDialog() {
+        val view = layoutInflater.inflate(R.layout.dialog_about, null)
+        view.findViewById<TextView>(R.id.tvAboutVersion).text =
+            "Versão ${BuildConfig.VERSION_NAME}"
+        view.findViewById<TextView>(R.id.btnAboutWebsite).setOnClickListener {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.almtec.com.br")))
+            }.onFailure {
+                Toast.makeText(this, "Site: www.almtec.com.br", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(R.string.about_title)
+            .setView(view)
+            .setPositiveButton("Fechar", null)
+            .show()
+            .getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
     }
 
     private fun applyKidsModeUi() {
@@ -160,6 +185,7 @@ class MainActivity : AppCompatActivity() {
         etSearch.nextFocusDownId = firstTabId
         btnSearch.nextFocusDownId = firstTabId
         btnKidsMode.nextFocusDownId = firstTabId
+        btnAbout.nextFocusDownId = firstTabId
     }
 
     private fun handleKidsModeToggle() {

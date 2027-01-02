@@ -14,6 +14,19 @@ class UserPreferencesStore(context: Context) {
         prefs.edit().putBoolean(KEY_AUTOPLAY, enabled).apply()
     }
 
+    fun isKidsModeEnabled(): Boolean = prefs.getBoolean(KEY_KIDS_MODE, false)
+
+    fun setKidsModeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_KIDS_MODE, enabled).apply()
+    }
+
+    fun getKidsPin(): String = prefs.getString(KEY_KIDS_PIN, "1234") ?: "1234"
+
+    fun setKidsPin(pin: String) {
+        val clean = pin.filter { it.isDigit() }.take(4).ifBlank { "1234" }
+        prefs.edit().putString(KEY_KIDS_PIN, clean).apply()
+    }
+
     fun getSearchHistory(): List<String> {
         val raw = prefs.getString(KEY_SEARCH_HISTORY, null) ?: return emptyList()
         return runCatching {
@@ -108,6 +121,8 @@ class UserPreferencesStore(context: Context) {
 
     companion object {
         private const val KEY_AUTOPLAY = "autoplay_enabled"
+        private const val KEY_KIDS_MODE = "kids_mode_enabled"
+        private const val KEY_KIDS_PIN = "kids_mode_pin"
         private const val KEY_SEARCH_HISTORY = "search_history_v1"
         private const val KEY_FAVORITE_CHANNELS = "favorite_channels_v1"
         private const val MAX_SEARCH_HISTORY = 12

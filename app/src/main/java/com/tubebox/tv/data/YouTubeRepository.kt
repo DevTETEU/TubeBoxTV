@@ -22,17 +22,19 @@ import org.schabi.newpipe.extractor.stream.VideoStream
 object YouTubeRepository {
 
     const val CATEGORY_HOME = "home"
+    const val CATEGORY_KIDS = "kids"
     const val CATEGORY_MUSIC = "music"
     const val CATEGORY_GAMING = "gaming"
     const val CATEGORY_LIVE = "live"
     const val CATEGORY_PODCASTS = "podcasts"
 
     private val categoryQueries = mapOf(
-        CATEGORY_HOME to "vídeos em alta brasil",
-        CATEGORY_MUSIC to "músicas mais tocadas brasil clipes oficiais",
-        CATEGORY_GAMING to "gameplay jogos brasil",
-        CATEGORY_LIVE to "ao vivo agora brasil",
-        CATEGORY_PODCASTS to "podcast brasil episódio completo"
+        CATEGORY_HOME to "vídeos em alta no brasil hoje",
+        CATEGORY_KIDS to "desenhos infantis em português brasil completo",
+        CATEGORY_MUSIC to "músicas brasileiras mais tocadas clipes oficiais",
+        CATEGORY_GAMING to "jogos gameplay em português br",
+        CATEGORY_LIVE to "notícias e jogos ao vivo brasil agora",
+        CATEGORY_PODCASTS to "podcast brasileiro entrevista completa em português"
     )
 
     private val ytService
@@ -84,19 +86,31 @@ object YouTubeRepository {
             FeedPage(items = combined, nextPage = null)
         }
 
-    suspend fun loadCategory(categoryId: String, nextPage: Page? = null): FeedPage =
-        withContext(Dispatchers.IO) {
-            val query = categoryQueries[categoryId] ?: categoryQueries.getValue(CATEGORY_HOME)
-            val page = search(query, nextPage)
+    suspend fun loadCategory(
+        categoryId: String,
+        nextPage: Page? = null,
+        kidsMode: Boolean = false
+    ): FeedPage = withContext(Dispatchers.IO) {
+        val query = categoryQueries[categoryId] ?: categoryQueries.getValue(CATEGORY_HOME)
+        val page = search(query, nextPage)
 
-            // For the Live tab, float active live streams to the top of the first page
-            if (categoryId == CATEGORY_LIVE && nextPage == null) {
-                val sorted = page.items.sortedByDescending { it.isLive }
-                page.copy(items = sorted)
-            } else {
-                page
-            }
+        // Keep results in Portuguese (fallback to original if too few remain)
+        val ptFiltered = page.items.filter { LanguageFilter.isPortugueseCompatible(it.title, it.uploader) }
+        val baseItems = if (ptFiltered.size >= 5) ptFiltered else page.items
+
+        val safeItems = if (kidsMode || categoryId == CATEGORY_KIDS) {
+            KidsContentFilter.filterItems(baseItems)
+        } else {
+            baseItems
         }
+
+        // For the Live tab, float active live streams to the top of the first page
+        if (categoryId == CATEGORY_LIVE && nextPage == null) {
+            page.copy(items = safeItems.sortedByDescending { it.isLive })
+        } else {
+            page.copy(items = safeItems)
+        }
+    }
 
     suspend fun search(query: String, nextPage: Page? = null): FeedPage =
         withContext(Dispatchers.IO) {
@@ -282,6 +296,7 @@ object YouTubeRepository {
             thumbnailUrl = pickBestThumbnail(info.thumbnails),
             durationSeconds = info.duration,
             isLive = isLive,
+            ageLimit = info.ageLimit,
             streamOptions = options,
             defaultIndex = defaultIdx,
             relatedVideos = related,

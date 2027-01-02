@@ -32,6 +32,7 @@ import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import com.tubebox.tv.R
 import com.tubebox.tv.data.InnerTubeFallbackExtractor
+import com.tubebox.tv.data.KidsContentFilter
 import com.tubebox.tv.data.OkHttpDownloader
 import com.tubebox.tv.data.PlaybackBundle
 import com.tubebox.tv.data.UserPreferencesStore
@@ -580,6 +581,10 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun updateFollowButton() {
+        if (prefsStore.isKidsModeEnabled()) {
+            btnFollowChannel.visibility = View.GONE
+            return
+        }
         val bundle = currentBundle
         val name = bundle?.uploader?.takeIf { it.isNotBlank() }
             ?: tvVideoChannel.text?.toString().orEmpty()
@@ -623,13 +628,30 @@ class PlayerActivity : AppCompatActivity() {
             runCatching {
                 YouTubeRepository.loadStream(videoUrl)
             }.onSuccess { bundle ->
-                currentBundle = bundle
-                playedSessionKeys.add(videoKey(bundle.videoUrl))
-                tvVideoTitle.text = bundle.title
-                tvVideoChannel.text = bundle.uploader
+                val kidsMode = prefsStore.isKidsModeEnabled()
+                if (kidsMode && (bundle.ageLimit > 0 || !KidsContentFilter.isSafe(bundle.title, bundle.uploader))) {
+                    showErrorOverlay("Conteúdo bloqueado pelo Modo Infantil.")
+                    return@onSuccess
+                }
 
-                val displayRelated = bundle.relatedVideos.ifEmpty {
-                    fallbackQueue.filter { videoKey(it.url) != videoKey(bundle.videoUrl) }
+                val safeRelated = if (kidsMode) {
+                    KidsContentFilter.filterItems(bundle.relatedVideos)
+                } else {
+                    bundle.relatedVideos
+                }
+                val filteredBundle = bundle.copy(relatedVideos = safeRelated)
+                currentBundle = filteredBundle
+                playedSessionKeys.add(videoKey(filteredBundle.videoUrl))
+                tvVideoTitle.text = filteredBundle.title
+                tvVideoChannel.text = filteredBundle.uploader
+
+                val safeQueue = if (kidsMode) {
+                    KidsContentFilter.filterItems(fallbackQueue)
+                } else {
+                    fallbackQueue
+                }
+                val displayRelated = safeRelated.ifEmpty {
+                    safeQueue.filter { videoKey(it.url) != videoKey(filteredBundle.videoUrl) }
                 }
                 relatedAdapter.submitList(displayRelated)
                 btnRelated.visibility = if (displayRelated.isNotEmpty()) View.VISIBLE else View.GONE
@@ -640,19 +662,19 @@ class PlayerActivity : AppCompatActivity() {
                 // Save fresh metadata in history
                 historyStore.record(
                     VideoItem(
-                        url = bundle.videoUrl,
-                        title = bundle.title,
-                        uploader = bundle.uploader,
-                        uploaderUrl = bundle.uploaderUrl,
-                        thumbnailUrl = bundle.thumbnailUrl,
-                        durationSeconds = bundle.durationSeconds,
+                        url = filteredBundle.videoUrl,
+                        title = filteredBundle.title,
+                        uploader = filteredBundle.uploader,
+                        uploaderUrl = filteredBundle.uploaderUrl,
+                        thumbnailUrl = filteredBundle.thumbnailUrl,
+                        durationSeconds = filteredBundle.durationSeconds,
                         viewCount = -1L,
-                        isLive = bundle.isLive
+                        isLive = filteredBundle.isLive
                     )
                 )
 
-                val savedPos = if (!bundle.isLive) {
-                    historyStore.getSavedPosition(bundle.videoUrl)
+                val savedPos = if (!filteredBundle.isLive) {
+                    historyStore.getSavedPosition(filteredBundle.videoUrl)
                 } else {
                     0L
                 }
@@ -660,7 +682,7 @@ class PlayerActivity : AppCompatActivity() {
                     showFeedback("▶ Retomando de ${formatTime(savedPos)}")
                 }
 
-                playOption(bundle, bundle.defaultIndex, resumePositionMs = savedPos)
+                playOption(filteredBundle, filteredBundle.defaultIndex, resumePositionMs = savedPos)
             }.onFailure { err ->
                 val msg = err.localizedMessage?.take(140) ?: getString(R.string.error_generic)
                 showErrorOverlay("Não foi possível abrir o vídeo.\n($msg)")

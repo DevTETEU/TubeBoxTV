@@ -72,6 +72,7 @@ data class PlaybackBundle(
     val thumbnailUrl: String,
     val durationSeconds: Long,
     val isLive: Boolean,
+    val ageLimit: Int = 0,
     val streamOptions: List<StreamOption>,
     val defaultIndex: Int,
     val relatedVideos: List<VideoItem>,

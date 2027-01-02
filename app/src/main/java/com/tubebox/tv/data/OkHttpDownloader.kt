@@ -45,6 +45,7 @@ class OkHttpDownloader private constructor() : Downloader() {
             .method(httpMethod, requestBody)
             .url(url)
             .header("User-Agent", USER_AGENT)
+            .header("Accept-Language", "pt-BR,pt;q=0.9")
 
         for ((headerName, headerValues) in headers) {
             if (headerValues.size > 1) {

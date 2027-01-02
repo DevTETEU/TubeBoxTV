@@ -3,6 +3,8 @@ package com.tubebox.tv.ui
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.text.InputFilter
+import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -19,6 +21,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tubebox.tv.R
+import com.tubebox.tv.data.KidsContentFilter
 import com.tubebox.tv.data.UpdateChecker
 import com.tubebox.tv.data.UserPreferencesStore
 import com.tubebox.tv.data.VideoItem
@@ -32,11 +35,13 @@ import org.schabi.newpipe.extractor.Page
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class Section { HOME, MUSIC, GAMING, LIVE, PODCASTS, FAVORITES, HISTORY, SEARCH }
+    private enum class Section { HOME, KIDS, MUSIC, GAMING, LIVE, PODCASTS, FAVORITES, HISTORY, SEARCH }
 
     private lateinit var etSearch: EditText
     private lateinit var btnSearch: TextView
+    private lateinit var btnKidsMode: TextView
     private lateinit var tabHome: TextView
+    private lateinit var tabKids: TextView
     private lateinit var tabMusic: TextView
     private lateinit var tabGaming: TextView
     private lateinit var tabLive: TextView
@@ -74,8 +79,9 @@ class MainActivity : AppCompatActivity() {
         setupGrid()
         setupSearch()
         setupTabs()
+        applyKidsModeUi()
 
-        selectSection(Section.HOME)
+        selectSection(if (prefsStore.isKidsModeEnabled()) Section.KIDS else Section.HOME)
         checkAppUpdate()
     }
 
@@ -113,7 +119,9 @@ class MainActivity : AppCompatActivity() {
     private fun bindViews() {
         etSearch = findViewById(R.id.etSearch)
         btnSearch = findViewById(R.id.btnSearch)
+        btnKidsMode = findViewById(R.id.btnKidsMode)
         tabHome = findViewById(R.id.tabHome)
+        tabKids = findViewById(R.id.tabKids)
         tabMusic = findViewById(R.id.tabMusic)
         tabGaming = findViewById(R.id.tabGaming)
         tabLive = findViewById(R.id.tabLive)
@@ -132,6 +140,102 @@ class MainActivity : AppCompatActivity() {
 
         btnRetry.setOnClickListener { reloadCurrentSection() }
         btnClearHistory.setOnClickListener { confirmClearHistory() }
+        btnKidsMode.setOnClickListener { handleKidsModeToggle() }
+    }
+
+    private fun applyKidsModeUi() {
+        val kids = prefsStore.isKidsModeEnabled()
+        btnKidsMode.isSelected = kids
+        btnKidsMode.text = if (kids) "🔒 Infantil: ON" else "👶 Infantil"
+
+        val adultVisibility = if (kids) View.GONE else View.VISIBLE
+        tabHome.visibility = adultVisibility
+        tabMusic.visibility = adultVisibility
+        tabGaming.visibility = adultVisibility
+        tabLive.visibility = adultVisibility
+        tabPodcasts.visibility = adultVisibility
+        tabFavorites.visibility = adultVisibility
+
+        val firstTabId = if (kids) R.id.tabKids else R.id.tabHome
+        etSearch.nextFocusDownId = firstTabId
+        btnSearch.nextFocusDownId = firstTabId
+        btnKidsMode.nextFocusDownId = firstTabId
+    }
+
+    private fun handleKidsModeToggle() {
+        if (!prefsStore.isKidsModeEnabled()) {
+            showActivateKidsModeDialog()
+        } else {
+            showUnlockKidsModeDialog()
+        }
+    }
+
+    private fun showActivateKidsModeDialog() {
+        val pinInput = EditText(this).apply {
+            hint = "PIN de 4 dígitos (padrão: 1234)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(4))
+            setText(prefsStore.getKidsPin())
+            setSelection(text.length)
+        }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(pinInput)
+        }
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Ativar Modo Infantil")
+            .setMessage(
+                "Bloqueia vídeos impróprios, pesquisas sensíveis e oculta as abas adultas.\n\n" +
+                    "Defina o PIN para sair depois (padrão: 1234):"
+            )
+            .setView(container)
+            .setPositiveButton("Ativar") { _, _ ->
+                val pin = pinInput.text?.toString()?.trim().orEmpty()
+                if (pin.length == 4) {
+                    prefsStore.setKidsPin(pin)
+                }
+                prefsStore.setKidsModeEnabled(true)
+                applyKidsModeUi()
+                selectSection(Section.KIDS)
+                Toast.makeText(this, "Modo Infantil ativado", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showUnlockKidsModeDialog() {
+        val pinInput = EditText(this).apply {
+            hint = "Digite o PIN de 4 dígitos"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(4))
+        }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(pinInput)
+        }
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Sair do Modo Infantil")
+            .setMessage("Digite o PIN para desbloquear o modo completo:")
+            .setView(container)
+            .setPositiveButton("Desbloquear") { _, _ ->
+                val entered = pinInput.text?.toString()?.trim().orEmpty()
+                if (entered == prefsStore.getKidsPin()) {
+                    prefsStore.setKidsModeEnabled(false)
+                    applyKidsModeUi()
+                    selectSection(Section.HOME)
+                    Toast.makeText(this, "Modo completo liberado", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "PIN incorreto", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun setupGrid() {
@@ -175,7 +279,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshSearchHistoryBar(showIfAvailable: Boolean) {
+        val kids = prefsStore.isKidsModeEnabled()
         val queries = prefsStore.getSearchHistory()
+            .filter { !kids || KidsContentFilter.isSafeSearchQuery(it) }
         if (!showIfAvailable || queries.isEmpty()) {
             svSearchHistory.visibility = View.GONE
             return
@@ -233,6 +339,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupTabs() {
         tabHome.setOnClickListener { selectSection(Section.HOME) }
+        tabKids.setOnClickListener { selectSection(Section.KIDS) }
         tabMusic.setOnClickListener { selectSection(Section.MUSIC) }
         tabGaming.setOnClickListener { selectSection(Section.GAMING) }
         tabLive.setOnClickListener { selectSection(Section.LIVE) }
@@ -250,10 +357,20 @@ class MainActivity : AppCompatActivity() {
         hideKeyboard()
         svSearchHistory.visibility = View.GONE
 
+        val kidsMode = prefsStore.isKidsModeEnabled()
+        if (kidsMode && !KidsContentFilter.isSafeSearchQuery(query)) {
+            Toast.makeText(this, "Busca bloqueada pelo Modo Infantil", Toast.LENGTH_SHORT).show()
+            return
+        }
+
         // Allow pasting direct YouTube links straight into the search box
         if (query.startsWith("http://") || query.startsWith("https://") ||
             query.contains("youtube.com/watch") || query.contains("youtu.be/")
         ) {
+            if (kidsMode) {
+                Toast.makeText(this, "Links diretos bloqueados no Modo Infantil", Toast.LENGTH_SHORT).show()
+                return
+            }
             val normalizedUrl = if (query.startsWith("http")) query else "https://$query"
             openPlayer(
                 VideoItem(
@@ -275,18 +392,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectSection(section: Section) {
-        currentSection = section
+        val kids = prefsStore.isKidsModeEnabled()
+        val safeSection = if (kids && section != Section.KIDS && section != Section.HISTORY && section != Section.SEARCH) {
+            Section.KIDS
+        } else {
+            section
+        }
+        currentSection = safeSection
         nextPage = null
         isLoadingMore = false
-        if (section != Section.SEARCH) {
+        if (safeSection != Section.SEARCH) {
             svSearchHistory.visibility = View.GONE
         }
-        updateTabSelection(section)
+        updateTabSelection(safeSection)
         reloadCurrentSection()
     }
 
     private fun updateTabSelection(section: Section) {
         tabHome.isSelected = section == Section.HOME
+        tabKids.isSelected = section == Section.KIDS
         tabMusic.isSelected = section == Section.MUSIC
         tabGaming.isSelected = section == Section.GAMING
         tabLive.isSelected = section == Section.LIVE
@@ -309,13 +433,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val kidsMode = prefsStore.isKidsModeEnabled()
         tvSectionStatus.text = when (currentSection) {
             Section.HOME -> "Destaques no Brasil"
+            Section.KIDS -> "Tendências Infantis"
             Section.MUSIC -> "Música em alta"
             Section.GAMING -> "Jogos em alta"
             Section.LIVE -> "Transmissões ao vivo"
             Section.PODCASTS -> "Podcasts"
-            Section.SEARCH -> "Busca: \"$currentSearchQuery\""
+            Section.SEARCH -> if (kidsMode) "Busca infantil: \"$currentSearchQuery\"" else "Busca: \"$currentSearchQuery\""
             Section.FAVORITES -> "Canais favoritos"
             Section.HISTORY -> "Assistidos recentemente"
         }
@@ -324,12 +450,25 @@ class MainActivity : AppCompatActivity() {
         loadJob = lifecycleScope.launch {
             runCatching {
                 when (currentSection) {
-                    Section.HOME -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_HOME)
-                    Section.MUSIC -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_MUSIC)
-                    Section.GAMING -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_GAMING)
-                    Section.LIVE -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_LIVE)
-                    Section.PODCASTS -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_PODCASTS)
-                    Section.SEARCH -> YouTubeRepository.search(currentSearchQuery)
+                    Section.HOME -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_HOME, kidsMode = kidsMode)
+                    Section.KIDS -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_KIDS, kidsMode = true)
+                    Section.MUSIC -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_MUSIC, kidsMode = kidsMode)
+                    Section.GAMING -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_GAMING, kidsMode = kidsMode)
+                    Section.LIVE -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_LIVE, kidsMode = kidsMode)
+                    Section.PODCASTS -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_PODCASTS, kidsMode = kidsMode)
+                    Section.SEARCH -> {
+                        val effectiveQuery = if (kidsMode && !currentSearchQuery.lowercase().contains("infantil")) {
+                            "$currentSearchQuery infantil"
+                        } else {
+                            currentSearchQuery
+                        }
+                        val page = YouTubeRepository.search(effectiveQuery)
+                        if (kidsMode) {
+                            page.copy(items = KidsContentFilter.filterItems(page.items))
+                        } else {
+                            page
+                        }
+                    }
                     Section.FAVORITES, Section.HISTORY -> error("Handled above")
                 }
             }.onSuccess { page ->
@@ -394,14 +533,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadHistory() {
+        val kids = prefsStore.isKidsModeEnabled()
         tvSectionStatus.text = "Assistidos recentemente (segure OK para remover)"
-        val items = historyStore.getAll()
+        val raw = historyStore.getAll()
+        val items = if (kids) KidsContentFilter.filterItems(raw) else raw
         if (items.isEmpty()) {
             btnClearHistory.visibility = View.GONE
             adapter.submitList(emptyList())
             showMessage(getString(R.string.empty_history), showRetry = false)
         } else {
-            btnClearHistory.visibility = View.VISIBLE
+            btnClearHistory.visibility = if (kids) View.GONE else View.VISIBLE
             adapter.submitList(items)
             showGrid()
             rvVideos.scrollToPosition(0)
@@ -427,16 +568,26 @@ class MainActivity : AppCompatActivity() {
         if (isLoadingMore) return
         if (currentSection == Section.HISTORY || currentSection == Section.FAVORITES) return
 
+        val kidsMode = prefsStore.isKidsModeEnabled()
         isLoadingMore = true
         lifecycleScope.launch {
             runCatching {
                 when (currentSection) {
-                    Section.HOME -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_HOME, pageToken)
-                    Section.SEARCH -> YouTubeRepository.search(currentSearchQuery, pageToken)
-                    Section.MUSIC -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_MUSIC, pageToken)
-                    Section.GAMING -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_GAMING, pageToken)
-                    Section.LIVE -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_LIVE, pageToken)
-                    Section.PODCASTS -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_PODCASTS, pageToken)
+                    Section.HOME -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_HOME, pageToken, kidsMode)
+                    Section.KIDS -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_KIDS, pageToken, true)
+                    Section.SEARCH -> {
+                        val effectiveQuery = if (kidsMode && !currentSearchQuery.lowercase().contains("infantil")) {
+                            "$currentSearchQuery infantil"
+                        } else {
+                            currentSearchQuery
+                        }
+                        val more = YouTubeRepository.search(effectiveQuery, pageToken)
+                        if (kidsMode) more.copy(items = KidsContentFilter.filterItems(more.items)) else more
+                    }
+                    Section.MUSIC -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_MUSIC, pageToken, kidsMode)
+                    Section.GAMING -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_GAMING, pageToken, kidsMode)
+                    Section.LIVE -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_LIVE, pageToken, kidsMode)
+                    Section.PODCASTS -> YouTubeRepository.loadCategory(YouTubeRepository.CATEGORY_PODCASTS, pageToken, kidsMode)
                     Section.FAVORITES, Section.HISTORY -> null
                 }
             }.onSuccess { more ->
@@ -510,9 +661,10 @@ class MainActivity : AppCompatActivity() {
             svSearchHistory.visibility = View.GONE
             return
         }
-        if (currentSection != Section.HOME) {
-            selectSection(Section.HOME)
-            tabHome.requestFocus()
+        val homeSection = if (prefsStore.isKidsModeEnabled()) Section.KIDS else Section.HOME
+        if (currentSection != homeSection) {
+            selectSection(homeSection)
+            (if (prefsStore.isKidsModeEnabled()) tabKids else tabHome).requestFocus()
             return
         }
         val now = System.currentTimeMillis()
